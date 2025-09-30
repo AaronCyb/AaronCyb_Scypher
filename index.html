@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Crypto Playground</title>
+<style>
+  body {
+    margin: 0; padding: 0;
+    font-family: 'Segoe UI', Tahoma, sans-serif;
+    background: radial-gradient(circle at top, #0f2027, #203a43, #2c5364);
+    color: #eee;
+    overflow: hidden;
+  }
+  h1, h2 { text-align: center; margin-bottom: 1rem; }
+  .page {
+    display: none;
+    height: 100vh;
+    padding: 2rem;
+    box-sizing: border-box;
+  }
+  .active { display: block; animation: fadeIn 0.6s; }
+  @keyframes fadeIn { from {opacity:0;} to {opacity:1;} }
+
+  .center {
+    display: flex; flex-direction: column;
+    align-items: center; justify-content: center;
+    height: 100%;
+    text-align: center;
+  }
+  .btn {
+    background: linear-gradient(135deg, #0f9b0f, #00ff95);
+    border: none; color: #000; font-weight: bold;
+    padding: 0.8rem 1.5rem; margin: 0.5rem;
+    border-radius: 8px; cursor: pointer;
+    transition: transform 0.2s, box-shadow 0.3s;
+  }
+  .btn:hover { transform: scale(1.05); box-shadow: 0 0 10px #00ff95; }
+  .btn.secondary {
+    background: linear-gradient(135deg, #00c6ff, #0072ff);
+    color: white;
+  }
+  textarea, input {
+    width: 100%; max-width: 500px;
+    margin: 0.5rem auto; display: block;
+    padding: 0.6rem; border-radius: 6px;
+    border: none; font-size: 1rem;
+    background: #1e2a38; color: #fff;
+  }
+  label { display:block; margin-top: 1rem; font-weight: bold; }
+</style>
+</head>
+<body>
+
+<!-- PAGE 1: GREETING -->
+<div id="page1" class="page active">
+  <div class="center">
+    <h1>🚀 Bienvenue sur Crypto Playground</h1>
+    <p>Un mini-outil de chiffrement AES-GCM avec mot de passe.<br>
+       Clique pour commencer à chiffrer tes messages 🔒</p>
+    <button class="btn" onclick="goToPage(2)">Commencer</button>
+  </div>
+</div>
+
+<!-- PAGE 2: INPUT -->
+<div id="page2" class="page">
+  <h2>🔑 Entrée des données</h2>
+  <label>Message</label>
+  <textarea id="plaintext" placeholder="Écris ton message ici..."></textarea>
+
+  <label>Mot secret</label>
+  <input id="password" type="password" placeholder="Entre ton mot secret...">
+
+  <div style="text-align:center; margin-top:1rem;">
+    <button class="btn" onclick="encryptMessage()">Chiffrer</button>
+    <button class="btn secondary" onclick="decryptMessage()">Déchiffrer</button>
+    <button class="btn" style="background:#ff6f61;" onclick="goToPage(1)">⬅ Retour</button>
+  </div>
+</div>
+
+<!-- PAGE 3: OUTPUT -->
+<div id="page3" class="page">
+  <h2>📜 Résultat</h2>
+  <textarea id="result" readonly></textarea>
+  <div style="text-align:center; margin-top:1rem;">
+    <button class="btn" onclick="copyResult()">Copier</button>
+    <button class="btn secondary" onclick="goToPage(2)">⬅ Nouvelle opération</button>
+  </div>
+</div>
+
+<script>
+// --- Page navigation ---
+function goToPage(num){
+  document.querySelectorAll('.page').forEach(p=>p.classList.remove('active'));
+  document.getElementById('page'+num).classList.add('active');
+}
+
+// --- Crypto utils ---
+function bufToBase64(buf){ return btoa(String.fromCharCode(...new Uint8Array(buf))); }
+function base64ToBuf(b64){ const bin = atob(b64); const arr=new Uint8Array(bin.length); for(let i=0;i<bin.length;i++) arr[i]=bin.charCodeAt(i); return arr.buffer; }
+
+const SALT_LEN = 16, IV_LEN = 12, PBKDF2_ITERS = 150000, KEY_LEN = 256;
+
+async function deriveKey(password, saltBuf){
+  const pwUtf8 = new TextEncoder().encode(password);
+  const baseKey = await crypto.subtle.importKey("raw", pwUtf8, {name:"PBKDF2"}, false, ["deriveKey"]);
+  return await crypto.subtle.deriveKey(
+    { name:"PBKDF2", salt:saltBuf, iterations:PBKDF2_ITERS, hash:"SHA-256" },
+    baseKey,
+    { name:"AES-GCM", length:KEY_LEN },
+    false,
+    ["encrypt","decrypt"]
+  );
+}
+
+async function encryptWithPassword(plaintext, password){
+  const salt = crypto.getRandomValues(new Uint8Array(SALT_LEN));
+  const iv = crypto.getRandomValues(new Uint8Array(IV_LEN));
+  const key = await deriveKey(password, salt.buffer);
+  const ptBuf = new TextEncoder().encode(plaintext);
+  const ctBuf = await crypto.subtle.encrypt({name:"AES-GCM", iv:iv}, key, ptBuf);
+  const combined = new Uint8Array(salt.byteLength+iv.byteLength+ctBuf.byteLength);
+  combined.set(salt,0); combined.set(iv,SALT_LEN); combined.set(new Uint8Array(ctBuf), SALT_LEN+IV_LEN);
+  return bufToBase64(combined.buffer);
+}
+
+async function decryptWithPassword(b64, password){
+  const combined = new Uint8Array(base64ToBuf(b64));
+  const salt = combined.slice(0,SALT_LEN);
+  const iv = combined.slice(SALT_LEN,SALT_LEN+IV_LEN);
+  const ct = combined.slice(SALT_LEN+IV_LEN);
+  const key = await deriveKey(password,salt.buffer);
+  const plainBuf = await crypto.subtle.decrypt({name:"AES-GCM", iv:iv}, key, ct);
+  return new TextDecoder().decode(plainBuf);
+}
+
+// --- UI Logic ---
+async function encryptMessage(){
+  try{
+    const msg = document.getElementById("plaintext").value;
+    const pw = document.getElementById("password").value;
+    if(!msg || !pw) return alert("Remplis le message et le mot secret.");
+    const out = await encryptWithPassword(msg,pw);
+    document.getElementById("result").value = out;
+    goToPage(3);
+  }catch(e){ alert("Erreur chiffrement: "+e.message); }
+}
+async function decryptMessage(){
+  try{
+    const msg = document.getElementById("plaintext").value;
+    const pw = document.getElementById("password").value;
+    if(!msg || !pw) return alert("Remplis le texte chiffré et le mot secret.");
+    const out = await decryptWithPassword(msg,pw);
+    document.getElementById("result").value = out;
+    goToPage(3);
+  }catch(e){ alert("Erreur déchiffrement: "+e.message); }
+}
+function copyResult(){
+  navigator.clipboard.writeText(document.getElementById("result").value);
+  alert("Résultat copié dans le presse-papiers !");
+}
+</script>
+</body>
+</html>
